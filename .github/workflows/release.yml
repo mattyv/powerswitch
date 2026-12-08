@@ -19,6 +19,7 @@ jobs:
           PKG="powerswitch_${VERSION}_all"
 
           install -Dm755 powerswitch          "$PKG/usr/bin/powerswitch"
+          install -Dm644 skills/powerswitch/SKILL.md "$PKG/usr/share/powerswitch/skills/powerswitch/SKILL.md"
           install -Dm644 powerswitch.desktop  "$PKG/usr/share/applications/powerswitch.desktop"
           install -Dm644 icons/powerswitch.svg \
             "$PKG/usr/share/icons/hicolor/scalable/apps/powerswitch.svg"

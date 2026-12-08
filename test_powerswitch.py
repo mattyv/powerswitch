@@ -160,5 +160,95 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(mod.load(), mod.DEFAULTS)
 
 
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock, patch
+        self.patchers = [patch.object(mod, 'proxy'), patch.object(mod, 'load'),
+                         patch.object(mod, 'save')]
+        self.proxy, self.load, self.save = [p.start() for p in self.patchers]
+        self.addCleanup(lambda: [p.stop() for p in self.patchers])
+        self.upower, self.ppd = Mock(), Mock()
+        self.proxy.side_effect = [self.upower, self.ppd]
+        self.load.return_value = dict(mod.DEFAULTS)
+        values = {'OnBattery': False, 'ActiveProfile': 'balanced', 'ActiveProfileHolds': []}
+        def get(name):
+            value = Mock()
+            value.unpack.return_value = values[name]
+            return value
+        self.upower.get_cached_property.side_effect = get
+        self.ppd.get_cached_property.side_effect = get
+        self.values = values
+        self.ppd.get_connection.return_value.call_sync.return_value.unpack.return_value = ('performance',)
+
+    def test_status_reads_live_state_without_writing(self):
+        state = mod.cli_command('status')
+        self.assertEqual(state['active_profile'], 'balanced')
+        self.save.assert_not_called()
+        self.ppd.get_connection.assert_not_called()
+
+    def test_on_persists_and_disables_ac_auto(self):
+        self.load.return_value['auto_performance_ac'] = True
+        state = mod.cli_command('on')
+        self.assertEqual(state['active_profile'], 'performance')
+        self.assertEqual(self.save.call_args.args[0]['ac'], 'performance')
+        self.assertFalse(self.save.call_args.args[0]['auto_performance_ac'])
+
+    def test_hold_blocks_configuration_and_write(self):
+        self.values['ActiveProfileHolds'] = [{'ApplicationId': 'test'}]
+        with self.assertRaises(mod.CliError) as caught:
+            mod.cli_command('on')
+        self.assertEqual(caught.exception.code, 'held')
+        self.save.assert_not_called()
+        self.ppd.get_connection.assert_not_called()
+
+    def test_apply_failure_reports_saved_configuration(self):
+        self.ppd.get_connection.return_value.call_sync.side_effect = RuntimeError('denied')
+        with self.assertRaises(mod.CliError) as caught:
+            mod.cli_command('on')
+        self.assertTrue(caught.exception.details['config_saved'])
+        self.save.assert_called_once()
+
+    def test_toggle_on_battery_preserves_ac_auto(self):
+        self.values['OnBattery'] = True
+        self.values['ActiveProfile'] = 'performance'
+        self.load.return_value['auto_performance_ac'] = True
+        self.ppd.get_connection.return_value.call_sync.return_value.unpack.return_value = ('balanced',)
+        state = mod.cli_command('toggle')
+        self.assertEqual(state['config']['battery'], 'balanced')
+        self.assertTrue(state['config']['auto_performance_ac'])
+
+
+class SaveAndInstallTests(unittest.TestCase):
+    def test_save_creates_directory_and_leaves_no_temporary_file(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            config = pathlib.Path(directory) / "nested" / "powerswitch.json"
+            with patch.object(mod, "CONFIG", config):
+                mod.save(dict(mod.DEFAULTS))
+            self.assertEqual(json.loads(config.read_text()), mod.DEFAULTS)
+            self.assertEqual(list(config.parent.iterdir()), [config])
+
+    def test_save_cleans_up_if_replace_fails(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            config = pathlib.Path(directory) / "powerswitch.json"
+            with patch.object(mod, "CONFIG", config), patch.object(
+                    pathlib.Path, "replace", side_effect=OSError("failure")):
+                with self.assertRaises(OSError):
+                    mod.save(dict(mod.DEFAULTS))
+            self.assertEqual(list(pathlib.Path(directory).iterdir()), [])
+
+    def test_install_respects_codex_home(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            home = pathlib.Path(directory) / "home"
+            codex = pathlib.Path(directory) / "custom-codex"
+            with patch.dict(mod.os.environ, {"CODEX_HOME": str(codex)}), patch.object(
+                    pathlib.Path, "home", return_value=home):
+                mod.install_skill()
+            self.assertTrue((codex / "skills/powerswitch/SKILL.md").is_file())
+            self.assertTrue((home / ".claude/skills/powerswitch/SKILL.md").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -195,3 +195,30 @@ defaults back. Existing configs remain valid; the optional
 is useful only when a machine benefits from the platform's sustained
 `performance` bias; on other hardware it may add heat and fan noise without a
 measurable speedup. This is why the setting remains opt-in.
+
+## Headless CLI and agent skill
+
+The CLI prints one JSON object on stdout. It does not require a graphical session,
+though UPower and power-profiles-daemon must be available on the system bus.
+
+```sh
+powerswitch --status             # live profile, power source, holds, saved settings
+powerswitch --performance on     # performance for the current power source
+powerswitch --performance off    # balanced for the current power source
+powerswitch --toggle             # performance to balanced; otherwise performance
+powerswitch --install-skill      # install the Codex and Claude skill for this user
+```
+
+Changes are saved for the current power source and applied immediately, even if
+the background service is stopped. On AC they also disable load-based automatic
+performance, like the tray toggle. Plugging or unplugging can select the other
+saved profile when the daemon is running. A profile hold blocks a CLI change.
+Success returns `ok: true` and exit code 0; errors return `ok: false` and an
+`error` object. Invalid arguments and holds exit 2; service, I/O and application
+failures exit 1. An `apply_failed` error reports `config_saved: true`: the saved
+setting may be applied later even though the live change failed.
+
+The clone installer installs the skill automatically. For a Debian installation,
+run `powerswitch --install-skill` as the user to link the packaged skill into
+`${CODEX_HOME:-~/.codex}/skills` and `~/.claude/skills`. The command does not start or restart
+the daemon and refuses to replace an existing non-symlink skill.

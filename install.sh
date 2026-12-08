@@ -10,6 +10,7 @@ if [ ! -e ~/.local/share/icons/hicolor/index.theme ] && \
         [ -e /usr/share/icons/hicolor/index.theme ]; then
     ln -s /usr/share/icons/hicolor/index.theme ~/.local/share/icons/hicolor/index.theme
 fi
+"$PWD/powerswitch" --install-skill
 ln -sf "$PWD/powerswitch" ~/.local/bin/powerswitch
 ln -sf "$PWD/powerswitch.service" ~/.config/systemd/user/powerswitch.service
 ln -sf "$PWD/powerswitch.desktop" ~/.local/share/applications/powerswitch.desktop

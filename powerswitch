@@ -4,10 +4,13 @@
 No args  -> settings window.
 --daemon -> watch UPower, apply the configured profile.
 """
+import argparse
 import json
+import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 import time
 
 import gi
@@ -94,10 +97,17 @@ def load():
 
 
 def save(cfg):
-    # two writers now (settings window and tray toggle), so never leave a half file
-    tmp = CONFIG.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2))
-    tmp.replace(CONFIG)
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=CONFIG.parent, prefix=".powerswitch-",
+                                         delete=False) as file:
+            tmp = pathlib.Path(file.name)
+            json.dump(cfg, file, indent=2)
+        tmp.replace(CONFIG)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def systemctl(*args):
@@ -171,6 +181,118 @@ def should_pause_auto(*, auto_enabled, on_battery, was_held, held, active, reque
         and not held
         and active != requested
     )
+
+
+class CliError(Exception):
+    def __init__(self, code, message, exit_code=1, **details):
+        super().__init__(message)
+        self.code, self.exit_code, self.details = code, exit_code, details
+
+
+def cli_status(upower, ppd):
+    """Read live state; missing services or properties are errors, not defaults."""
+    def property_value(obj, name):
+        value = obj.get_cached_property(name)
+        if value is None:
+            raise CliError("unavailable", f"D-Bus property {name} is unavailable")
+        return value.unpack()
+
+    return {
+        "on_battery": property_value(upower, "OnBattery"),
+        "active_profile": property_value(ppd, "ActiveProfile"),
+        "holds": property_value(ppd, "ActiveProfileHolds"),
+        "config": load(),
+    }
+
+
+def install_skill():
+    source = SELF.parent / "skills" / "powerswitch"
+    if not source.is_dir():
+        source = pathlib.Path("/usr/share/powerswitch/skills/powerswitch")
+    if not (source / "SKILL.md").is_file():
+        raise CliError("unavailable", "Power Switch skill was not found")
+    codex_home = pathlib.Path(os.environ.get("CODEX_HOME") or pathlib.Path.home() / ".codex")
+    destinations = [codex_home / "skills/powerswitch",
+                    pathlib.Path.home() / ".claude/skills/powerswitch"]
+    for destination in destinations:
+        if destination.exists() and not destination.is_symlink():
+            raise CliError("install_conflict", f"Refusing to replace {destination}")
+    for destination in destinations:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.is_symlink():
+            destination.unlink()
+        destination.symlink_to(source, target_is_directory=True)
+    return {"installed": [str(path) for path in destinations]}
+
+
+def cli_command(action):
+    if action == "install-skill":
+        return install_skill()
+    upower, ppd = proxy(UPOWER), proxy(PPD)
+    state = cli_status(upower, ppd)
+    if action == "status":
+        return state
+    target = flip(state["active_profile"]) if action == "toggle" else (
+        BOOST if action == "on" else BASE
+    )
+    # Even an already-active target must not persist an instruction under a hold:
+    # doing so could unexpectedly change the profile when the hold is released.
+    if state["holds"]:
+        raise CliError("held", "A profile hold prevents this change", 2,
+                       active_profile=state["active_profile"], holds=state["holds"])
+    key = "battery" if state["on_battery"] else "ac"
+    cfg = state["config"]
+    cfg[key] = target
+    if key == "ac":
+        cfg[AUTO_PERFORMANCE_AC] = False
+    save(cfg)
+    try:
+        if state["active_profile"] != target:
+            ppd.get_connection().call_sync(
+                PPD[0], PPD[1], "org.freedesktop.DBus.Properties", "Set",
+                GLib.Variant("(ssv)", (PPD[2], "ActiveProfile", GLib.Variant("s", target))),
+                None, Gio.DBusCallFlags.NONE, -1, None,
+            )
+        # Read directly from the service, not the proxy's potentially stale cache.
+        reply = ppd.get_connection().call_sync(
+            PPD[0], PPD[1], "org.freedesktop.DBus.Properties", "Get",
+            GLib.Variant("(ss)", (PPD[2], "ActiveProfile")),
+            None, Gio.DBusCallFlags.NONE, -1, None,
+        )
+        active = reply.unpack()[0]
+        if active != target:
+            raise ValueError(f"active profile is {active}, expected {target}")
+    except Exception as e:
+        raise CliError("apply_failed", str(e), 1, config_saved=True,
+                       requested_profile=target) from e
+    return {"active_profile": active, "on_battery": state["on_battery"], "config": cfg}
+
+
+def cli(argv):
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            raise CliError("invalid_arguments", message, 2)
+
+    parser = Parser(description="Inspect or change the power profile (JSON output).")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--install-skill", action="store_true", help="install the Codex and Claude skill")
+    group.add_argument("--status", action="store_true", help="show live profile and configuration")
+    group.add_argument("--performance", choices=("on", "off"), help="select performance or balanced")
+    group.add_argument("--toggle", action="store_true", help="toggle performance and balanced")
+    try:
+        args = parser.parse_args(argv)
+        action = ("install-skill" if args.install_skill else "status" if args.status
+                  else "toggle" if args.toggle else args.performance)
+        result = cli_command(action)
+        print(json.dumps({"ok": True, **result}))
+        return 0
+    except CliError as e:
+        print(json.dumps({"ok": False, "error": {"code": e.code, "message": str(e),
+                                                  **e.details}}))
+        return e.exit_code
+    except Exception as e:
+        print(json.dumps({"ok": False, "error": {"code": "unavailable", "message": str(e)}}))
+        return 1
 
 
 # --- daemon ---------------------------------------------------------------
@@ -506,4 +628,9 @@ def gui():
 
 
 if __name__ == "__main__":
-    daemon() if "--daemon" in sys.argv else gui()
+    if sys.argv[1:] == ["--daemon"]:
+        daemon()
+    elif len(sys.argv) == 1:
+        gui()
+    else:
+        sys.exit(cli(sys.argv[1:]))
