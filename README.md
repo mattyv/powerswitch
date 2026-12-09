@@ -204,18 +204,26 @@ though UPower and power-profiles-daemon must be available on the system bus.
 ```sh
 powerswitch --status             # live profile, power source, holds, saved settings
 powerswitch --performance on     # performance for the current power source
-powerswitch --performance off    # balanced for the current power source
+powerswitch --performance off    # balanced; restore previous AC auto mode if needed
+powerswitch --performance off --restore-auto  # explicitly enable AC auto
 powerswitch --toggle             # performance to balanced; otherwise performance
 powerswitch --install-skill      # install the Codex and Claude skill for this user
 ```
 
 Changes are saved for the current power source and applied immediately, even if
-the background service is stopped. On AC they also disable load-based automatic
-performance, like the tray toggle. Plugging or unplugging can select the other
+the background service is stopped. On AC, selecting performance temporarily disables load-based automatic
+performance and remembers that setting; selecting balanced restores it and
+restarts the daemon if it is running. Repeated `on` commands keep the memory.
+If automatic mode was already disabled, `off` leaves it disabled. Use
+`--performance off --restore-auto` on AC to enable it explicitly, including
+when an earlier version disabled it without remembering. A tray toggle or AC
+settings change clears the remembered setting. Plugging or unplugging can select the other
 saved profile when the daemon is running. A profile hold blocks a CLI change.
 Success returns `ok: true` and exit code 0; errors return `ok: false` and an
 `error` object. Invalid arguments and holds exit 2; service, I/O and application
-failures exit 1. An `apply_failed` error reports `config_saved: true`: the saved
+failures exit 1. A `restore_failed` error means the profile was applied but restoring automatic
+mode or restarting the daemon failed; the saved configuration may already have
+automatic mode enabled. An `apply_failed` error reports `config_saved: true`: the saved
 setting may be applied later even though the live change failed.
 
 The clone installer installs the skill automatically. For a Debian installation,

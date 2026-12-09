@@ -217,6 +217,67 @@ class CliTests(unittest.TestCase):
         self.assertEqual(state['config']['battery'], 'balanced')
         self.assertTrue(state['config']['auto_performance_ac'])
 
+    def test_off_restores_remembered_auto_and_restarts_daemon(self):
+        from unittest.mock import patch, Mock
+        self.values['ActiveProfile'] = 'performance'
+        self.load.return_value[mod.RESTORE_AUTO_AC] = True
+        self.ppd.get_connection.return_value.call_sync.return_value.unpack.return_value = ('balanced',)
+        snapshots = []
+        self.save.side_effect = lambda cfg: snapshots.append(dict(cfg))
+        with patch.object(mod, 'systemctl', return_value=Mock(returncode=0)) as systemctl:
+            state = mod.cli_command('off')
+        self.assertFalse(snapshots[0][mod.AUTO_PERFORMANCE_AC])
+        self.assertTrue(snapshots[1][mod.AUTO_PERFORMANCE_AC])
+        self.assertNotIn(mod.RESTORE_AUTO_AC, state['config'])
+        systemctl.assert_called_once_with('try-restart', mod.SERVICE)
+
+    def test_repeated_on_keeps_restoration_marker(self):
+        self.load.return_value[mod.RESTORE_AUTO_AC] = True
+        state = mod.cli_command('on')
+        self.assertTrue(state['config'][mod.RESTORE_AUTO_AC])
+
+    def test_restore_failure_reports_partial_state_and_retains_marker(self):
+        from unittest.mock import patch, Mock
+        self.values['ActiveProfile'] = 'performance'
+        self.load.return_value[mod.RESTORE_AUTO_AC] = True
+        self.ppd.get_connection.return_value.call_sync.return_value.unpack.return_value = ('balanced',)
+        with patch.object(mod, 'systemctl', return_value=Mock(returncode=1, stderr='failed')):
+            with self.assertRaises(mod.CliError) as caught:
+                mod.cli_command('off')
+        self.assertEqual(caught.exception.code, 'restore_failed')
+        self.assertTrue(self.save.call_args.args[0][mod.RESTORE_AUTO_AC])
+
+    def test_explicit_restore_on_ac_and_reject_on_battery(self):
+        from unittest.mock import patch, Mock
+        self.ppd.get_connection.return_value.call_sync.return_value.unpack.return_value = ('balanced',)
+        with patch.object(mod, 'systemctl', return_value=Mock(returncode=0)):
+            self.assertTrue(mod.cli_command('off', True)['config'][mod.AUTO_PERFORMANCE_AC])
+        self.proxy.side_effect = [self.upower, self.ppd]
+        self.values['OnBattery'] = True
+        with self.assertRaises(mod.CliError):
+            mod.cli_command('off', True)
+
+    def test_repeated_off_preserves_enabled_auto(self):
+        from unittest.mock import patch, Mock
+        self.values['ActiveProfile'] = 'performance'
+        self.load.return_value[mod.RESTORE_AUTO_AC] = True
+        self.ppd.get_connection.return_value.call_sync.return_value.unpack.return_value = ('balanced',)
+        with patch.object(mod, 'systemctl', return_value=Mock(returncode=0)):
+            first = mod.cli_command('off')
+            self.assertTrue(first['config'][mod.AUTO_PERFORMANCE_AC])
+            self.values['ActiveProfile'] = 'balanced'
+            self.proxy.side_effect = [self.upower, self.ppd]
+            second = mod.cli_command('off')
+        self.assertTrue(second['config'][mod.AUTO_PERFORMANCE_AC])
+
+    def test_manual_off_stays_manual(self):
+        from unittest.mock import patch
+        self.ppd.get_connection.return_value.call_sync.return_value.unpack.return_value = ('balanced',)
+        with patch.object(mod, 'systemctl') as systemctl:
+            state = mod.cli_command('off')
+        self.assertFalse(state['config'][mod.AUTO_PERFORMANCE_AC])
+        systemctl.assert_not_called()
+
 
 class SaveAndInstallTests(unittest.TestCase):
     def test_save_creates_directory_and_leaves_no_temporary_file(self):

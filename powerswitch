@@ -25,6 +25,7 @@ PROFILES = ["performance", "balanced", "power-saver"]
 BOOST, BASE = "performance", "balanced"  # the two the tray icon flips between
 PROFILE_DEFAULTS = {"ac": "balanced", "battery": "power-saver"}
 AUTO_PERFORMANCE_AC = "auto_performance_ac"
+RESTORE_AUTO_AC = "restore_auto_performance_ac"
 DEFAULTS = {**PROFILE_DEFAULTS, AUTO_PERFORMANCE_AC: False}
 CONFIG = pathlib.Path(GLib.get_user_config_dir()) / "powerswitch.json"
 SERVICE = "powerswitch.service"
@@ -93,6 +94,8 @@ def load():
     }
     auto = raw.get(AUTO_PERFORMANCE_AC, DEFAULTS[AUTO_PERFORMANCE_AC])
     cfg[AUTO_PERFORMANCE_AC] = auto if isinstance(auto, bool) else False
+    if raw.get(RESTORE_AUTO_AC) is True:
+        cfg[RESTORE_AUTO_AC] = True
     return cfg
 
 
@@ -225,7 +228,7 @@ def install_skill():
     return {"installed": [str(path) for path in destinations]}
 
 
-def cli_command(action):
+def cli_command(action, restore_auto=False):
     if action == "install-skill":
         return install_skill()
     upower, ppd = proxy(UPOWER), proxy(PPD)
@@ -243,7 +246,14 @@ def cli_command(action):
     key = "battery" if state["on_battery"] else "ac"
     cfg = state["config"]
     cfg[key] = target
+    restoring = key == "ac" and target == BASE and (
+        cfg.get(RESTORE_AUTO_AC, False) or cfg[AUTO_PERFORMANCE_AC] or restore_auto
+    )
+    if restore_auto and key != "ac":
+        raise CliError("invalid_state", "Auto performance can only be restored on AC", 2)
     if key == "ac":
+        if target == BOOST and cfg[AUTO_PERFORMANCE_AC]:
+            cfg[RESTORE_AUTO_AC] = True
         cfg[AUTO_PERFORMANCE_AC] = False
     save(cfg)
     try:
@@ -265,6 +275,21 @@ def cli_command(action):
     except Exception as e:
         raise CliError("apply_failed", str(e), 1, config_saved=True,
                        requested_profile=target) from e
+    if restoring:
+        # Apply balanced while auto is disabled, then restart a running daemon so
+        # it begins with fresh policy and cannot mistake this write for an override.
+        cfg[AUTO_PERFORMANCE_AC] = True
+        cfg[RESTORE_AUTO_AC] = True  # retain retry information if restart fails
+        try:
+            save(cfg)
+            result = systemctl("try-restart", SERVICE)
+            if result.returncode:
+                raise RuntimeError(result.stderr.strip() or "daemon restart failed")
+            cfg.pop(RESTORE_AUTO_AC, None)
+            save(cfg)
+        except Exception as e:
+            raise CliError("restore_failed", str(e), 1, config_saved=True,
+                           requested_profile=target) from e
     return {"active_profile": active, "on_battery": state["on_battery"], "config": cfg}
 
 
@@ -279,11 +304,14 @@ def cli(argv):
     group.add_argument("--status", action="store_true", help="show live profile and configuration")
     group.add_argument("--performance", choices=("on", "off"), help="select performance or balanced")
     group.add_argument("--toggle", action="store_true", help="toggle performance and balanced")
+    parser.add_argument("--restore-auto", action="store_true", help="restore AC auto with --performance off")
     try:
         args = parser.parse_args(argv)
         action = ("install-skill" if args.install_skill else "status" if args.status
                   else "toggle" if args.toggle else args.performance)
-        result = cli_command(action)
+        if args.restore_auto and args.performance != "off":
+            raise CliError("invalid_arguments", "--restore-auto requires --performance off", 2)
+        result = cli_command(action, args.restore_auto)
         print(json.dumps({"ok": True, **result}))
         return 0
     except CliError as e:
@@ -470,6 +498,8 @@ def daemon():
         # flip what is actually in force, not what is configured — otherwise the first
         # click after a manual change in Quick Settings looks like it did nothing
         cfg[key] = flip(ppd.get_cached_property("ActiveProfile").get_string())
+        if key == "ac":
+            cfg.pop(RESTORE_AUTO_AC, None)
         if key == "ac" and cfg[AUTO_PERFORMANCE_AC]:
             cfg[AUTO_PERFORMANCE_AC] = False
             manual_paused = False
@@ -607,12 +637,15 @@ def gui():
         def on_profile(self, row, _param, key):
             # re-read: the tray toggle may have written the other key since we opened
             cfg = load()
+            if key == "ac":
+                cfg.pop(RESTORE_AUTO_AC, None)
             cfg[key] = PROFILES[row.get_selected()]
             save(cfg)
             systemctl("try-restart", SERVICE)
 
         def on_auto_performance(self, switch, _param):
             cfg = load()
+            cfg.pop(RESTORE_AUTO_AC, None)
             cfg[AUTO_PERFORMANCE_AC] = switch.get_active()
             save(cfg)
             self.profile_rows["ac"].set_sensitive(not switch.get_active())
