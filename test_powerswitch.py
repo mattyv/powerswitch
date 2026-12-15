@@ -49,8 +49,8 @@ class AutoPerformancePolicyTests(unittest.TestCase):
         policy = mod.AutoPerformancePolicy()
 
         for sample_number in range(4):
-            self.assertEqual(policy.observe(0.8, sample_number * 2), "balanced")
-        self.assertEqual(policy.observe(0.8, 8), "performance")
+            self.assertEqual(policy.observe(0.5, sample_number * 2), "balanced")
+        self.assertEqual(policy.observe(0.5, 8), "performance")
         self.assertEqual(vars(policy), {
             "profile": "performance",
             "hot_samples": 0,
@@ -61,7 +61,7 @@ class AutoPerformancePolicyTests(unittest.TestCase):
     def test_a_cool_sample_breaks_the_hot_streak(self):
         policy = mod.AutoPerformancePolicy()
 
-        for now, utilization in enumerate((0.8, 0.8, 0.79, 0.8, 0.8, 0.8, 0.8)):
+        for now, utilization in enumerate((0.8, 0.8, 0.49, 0.8, 0.8, 0.8, 0.8)):
             self.assertEqual(policy.observe(utilization, now * 2), "balanced")
         self.assertEqual(policy.observe(0.8, 14), "performance")
 

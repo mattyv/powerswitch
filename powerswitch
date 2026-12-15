@@ -34,7 +34,7 @@ PROC_STAT = pathlib.Path("/proc/stat")
 # Auto mode is deliberately slow to engage and slower to disengage. Balanced
 # already boosts short work; performance is reserved for sustained CPU demand.
 SAMPLE_INTERVAL_SECONDS = 2
-PERFORMANCE_THRESHOLD = 0.80
+PERFORMANCE_THRESHOLD = 0.50  # parallel work may use only a subset of CPUs
 BALANCED_THRESHOLD = 0.35
 PERFORMANCE_SAMPLES = 5   # 10 seconds at the interval above
 BALANCED_SAMPLES = 30     # 60 seconds at the interval above
@@ -612,7 +612,7 @@ def gui():
 
             self.auto_performance = Adw.SwitchRow(
                 title="Performance under sustained load",
-                subtitle="On AC: 80% for 10s to boost; 35% for 60s to return",
+                subtitle="On AC: 50% for 10s to boost, 35% for 60s to return",
             )
             self.auto_performance.set_active(cfg[AUTO_PERFORMANCE_AC])
             self.auto_performance.connect("notify::active", self.on_auto_performance)
